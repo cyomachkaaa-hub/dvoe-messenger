@@ -793,8 +793,13 @@ window.DvoeLink = class DvoeLink {
   _bindChannel(dc) {
     this.dc = dc;
     dc.onopen = () => { this._status(); this.cb.onOpen?.(); };
-    dc.onclose = () => this.cb.onClose?.('Соединение закрыто.');
-    dc.onerror = () => this.cb.onClose?.('Ошибка соединения.');
+    dc.onclose = () => {
+      if (this.dc === dc) this.dc = null;
+      if (!this.closed) this.cb.onClose?.('Соединение закрыто. Нажмите «Повторить», чтобы обновить коды.');
+    };
+    dc.onerror = () => {
+      if (!this.closed) this.cb.onClose?.('Ошибка соединения. Нажмите «Повторить», чтобы обновить коды.');
+    };
     dc.onmessage = (e) => this._onRaw(e.data);
   }
 
@@ -894,7 +899,9 @@ window.DvoeLink = class DvoeLink {
   async acceptAnswer(code) {
     const data = await this._unpack(code);
     if (data.t !== 'answer' || data.v !== 1 || !data.s) throw new Error('Это не код ответа. Вставьте ответ от собеседника.');
-    if (!this.pc || !this.key) throw new Error('Сначала создайте приглашение.');
+    if (!this.pc || !this.key || this.closed || this.pc.signalingState === 'closed') {
+      throw new Error('Приглашение устарело: соединение закрылось. Нажмите «Повторить» и отправьте новый код.');
+    }
     await this.pc.setRemoteDescription({ type: 'answer', sdp: this._sdpFromB64(data.s) });
     return { peerName: data.n || '', myNameFromPeer: data.m || '' };
   }
@@ -1382,6 +1389,7 @@ window.DvoeLink = class DvoeLink {
       showScreen('chat');
     } catch (e) {
       setupToast(e.message, true);
+      showConnBanner(e.message);
     }
   }
 
@@ -1599,7 +1607,8 @@ window.DvoeLink = class DvoeLink {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') markLastRead();
     });
-    window.addEventListener('pagehide', () => link?.close());
+    // НЕ закрываем соединение на pagehide: на iOS он срабатывает при переключении
+    // в другой чат для отправки кода и убивал ещё не завершённое подключение.
   }
 
   /* ---------- Запуск ---------- */
