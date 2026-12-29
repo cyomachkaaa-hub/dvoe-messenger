@@ -1334,6 +1334,7 @@ window.DvoeLink = class DvoeLink {
 
   async function startCreate(skipConfirm = false, reuseSecret = false) {
     if (!skipConfirm && !confirmReplacePair()) return;
+    showScreen('setup');
     showSetupPart('create');
     setSteps('c', 1);
     $('answer-block').classList.add('hidden');
@@ -1379,6 +1380,7 @@ window.DvoeLink = class DvoeLink {
 
   async function startAccept(skipConfirm = false) {
     if (!skipConfirm && !confirmReplacePair()) return;
+    showScreen('setup');
     showSetupPart('accept');
     setSteps('a', 1);
     $('incoming-offer').value = '';
