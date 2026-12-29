@@ -995,6 +995,7 @@ window.DvoeLink = class DvoeLink {
   let typingTimer = null;
   let lastTypingSent = 0;
   let toastTimer = null;
+  let pendingAnswerCode = null; // код ответа, который ещё не принял собеседник
   const plain = new Map(); // id -> расшифрованное сообщение (только в памяти)
 
   const uid = () => 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -1138,6 +1139,8 @@ window.DvoeLink = class DvoeLink {
   }
 
   async function onLinkOpen() {
+    pendingAnswerCode = null;
+    $('btn-reconnect').textContent = 'Повторить';
     updateStatus('connected');
     await flushOutgoing();
     if (view === 'setup') {
@@ -1149,6 +1152,8 @@ window.DvoeLink = class DvoeLink {
   // Прямое P2P не переживает перезагрузку страницы: SDP и ICE-адреса становятся недействительными.
   // Переподключение = новый обмен кодами, но со старым секретом (история и код безопасности сохраняются).
   async function startReconnect() {
+    pendingAnswerCode = null;
+    $('btn-reconnect').textContent = 'Повторить';
     if (!state.secret || !state.role) {
       showScreen('setup'); showIntro(false); return;
     }
@@ -1334,6 +1339,8 @@ window.DvoeLink = class DvoeLink {
 
   async function startCreate(skipConfirm = false, reuseSecret = false) {
     if (!skipConfirm && !confirmReplacePair()) return;
+    pendingAnswerCode = null;
+    $('btn-reconnect').textContent = 'Повторить';
     showScreen('setup');
     showSetupPart('create');
     setSteps('c', 1);
@@ -1404,9 +1411,13 @@ window.DvoeLink = class DvoeLink {
       if (res.myNameFromPeer) state.myName = res.myNameFromPeer;
       if (state.secret !== C.toB64url(link.secret)) { state.messages = []; plain.clear(); } // новая пара = новая история
       persist();
+      pendingAnswerCode = res.code;
       $('answer-out-code').value = res.code;
       $('answer-out-block').classList.remove('hidden');
       setSteps('a', 2);
+      $('btn-reconnect').textContent = 'Код ответа';
+      showScreen('chat');
+      showConnBanner('Отправьте код ответа собеседнику — после этого связь поднимется сама.');
     } catch (e) {
       setupToast(e.message, true);
     } finally {
@@ -1461,7 +1472,17 @@ window.DvoeLink = class DvoeLink {
     });
     $('btn-copy-safety').addEventListener('click', () => copyText($('safety-number').textContent));
     $('btn-settings').addEventListener('click', () => { renderHeader(); openSheet('sheet-settings'); });
-    $('btn-reconnect').addEventListener('click', () => startReconnect());
+    $('btn-reconnect').addEventListener('click', () => {
+      if (pendingAnswerCode) {
+        showScreen('setup');
+        showSetupPart('accept');
+        setSteps('a', 2);
+        $('answer-out-code').value = pendingAnswerCode;
+        $('answer-out-block').classList.remove('hidden');
+        return;
+      }
+      startReconnect();
+    });
 
     $('sheet-backdrop').addEventListener('click', closeSheets);
     document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeSheets));
