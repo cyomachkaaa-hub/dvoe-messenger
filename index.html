@@ -851,7 +851,8 @@ window.DvoeLink = class DvoeLink {
   _sdpFromB64(b64) { return new TextDecoder().decode(DvoeCrypto.fromB64url(b64)); }
 
   // Инициатор: создаёт секрет, offer и код приглашения
-  async createOffer({ turn, peerName, myName }) {
+  async createOffer({ turn, peerName, myName, secret }) {
+    if (secret) this.secret = secret;
     if (!this.secret) this.secret = await DvoeCrypto.generateSecret();
     await this.setSecret(this.secret);
     this.closed = false;
@@ -896,18 +897,6 @@ window.DvoeLink = class DvoeLink {
     if (!this.pc || !this.key) throw new Error('Сначала создайте приглашение.');
     await this.pc.setRemoteDescription({ type: 'answer', sdp: this._sdpFromB64(data.s) });
     return { peerName: data.n || '', myNameFromPeer: data.m || '' };
-  }
-
-  // Восстановление connection после перезагрузки страницы без повторного обмена кодами
-  async restore({ localType, localSdp, remoteType, remoteSdp, turn }) {
-    if (!this.key) throw new Error('Нет ключа шифрования.');
-    this.closed = false;
-    const pc = this._newPC(turn);
-    await pc.setLocalDescription({ type: localType, sdp: localSdp });
-    if (remoteType && remoteSdp) {
-      await pc.setRemoteDescription({ type: remoteType, sdp: remoteSdp });
-    }
-    this._status();
   }
 
   localDescription() {
@@ -1157,20 +1146,14 @@ window.DvoeLink = class DvoeLink {
     }
   }
 
-  async function connectFromSaved() {
-    if (!state.savedLocal || !state.secret || !key) return;
-    try {
-      link?.close();
-      link = createLink();
-      await link.setSecret(C.fromB64url(state.secret));
-      await link.restore({
-        localType: state.savedLocal.type, localSdp: state.savedLocal.sdp,
-        remoteType: state.savedRemote?.type, remoteSdp: state.savedRemote?.sdp,
-        turn: state.turn
-      });
-    } catch (e) {
-      showConnBanner('Не удалось восстановить соединение: ' + e.message);
+  // Прямое P2P не переживает перезагрузку страницы: SDP и ICE-адреса становятся недействительными.
+  // Переподключение = новый обмен кодами, но со старым секретом (история и код безопасности сохраняются).
+  async function startReconnect() {
+    if (!state.secret || !state.role) {
+      showScreen('setup'); showIntro(false); return;
     }
+    if (state.role === 'initiator') await startCreate(true, true);
+    else await startAccept(true);
   }
 
   function sendControl(obj) {
@@ -1349,7 +1332,7 @@ window.DvoeLink = class DvoeLink {
     return confirm('Создать новую пару? Текущая история удалится, так как зашифрована старым ключом. Продолжить?');
   }
 
-  async function startCreate(skipConfirm = false) {
+  async function startCreate(skipConfirm = false, reuseSecret = false) {
     if (!skipConfirm && !confirmReplacePair()) return;
     showSetupPart('create');
     setSteps('c', 1);
@@ -1358,15 +1341,17 @@ window.DvoeLink = class DvoeLink {
     try {
       link?.close();
       link = createLink();
-      const fresh = await C.generateSecret();
+      const fresh = reuseSecret && state.secret ? C.fromB64url(state.secret) : await C.generateSecret();
       key = await link.setSecret(fresh);
-      const code = await link.createOffer({ turn: state.turn, peerName: state.peerName, myName: state.myName });
+      const code = await link.createOffer({ turn: state.turn, peerName: state.peerName, myName: state.myName, secret: fresh });
+      const samePair = state.secret === C.toB64url(fresh);
       state.role = 'initiator';
       state.secret = C.toB64url(fresh);
       state.savedLocal = link.localDescription();
       state.savedRemote = null;
-      state.messages = []; plain.clear(); // новая пара = новая история
+      if (!samePair) { state.messages = []; plain.clear(); } // новая пара = новая история
       persist();
+      if (reuseSecret) setupToast('Переподключение: отправьте новый код собеседнику. История сохранится.');
       $('offer-code').value = code;
       $('answer-block').classList.remove('hidden');
       setSteps('c', 2);
@@ -1392,8 +1377,8 @@ window.DvoeLink = class DvoeLink {
     }
   }
 
-  async function startAccept() {
-    if (!confirmReplacePair()) return;
+  async function startAccept(skipConfirm = false) {
+    if (!skipConfirm && !confirmReplacePair()) return;
     showSetupPart('accept');
     setSteps('a', 1);
     $('incoming-offer').value = '';
@@ -1415,7 +1400,7 @@ window.DvoeLink = class DvoeLink {
       state.savedRemote = { type: 'offer', sdp: link.pc.remoteDescription.sdp };
       if (res.peerName) state.peerName = res.peerName;
       if (res.myNameFromPeer) state.myName = res.myNameFromPeer;
-      state.messages = []; plain.clear(); // новая пара = новая история
+      if (state.secret !== C.toB64url(link.secret)) { state.messages = []; plain.clear(); } // новая пара = новая история
       persist();
       $('answer-out-code').value = res.code;
       $('answer-out-block').classList.remove('hidden');
@@ -1474,18 +1459,7 @@ window.DvoeLink = class DvoeLink {
     });
     $('btn-copy-safety').addEventListener('click', () => copyText($('safety-number').textContent));
     $('btn-settings').addEventListener('click', () => { renderHeader(); openSheet('sheet-settings'); });
-    $('btn-reconnect').addEventListener('click', () => {
-      if (!state.savedRemote) {
-        showScreen('setup');
-        showSetupPart('create');
-        setSteps('c', 2);
-        $('answer-block').classList.remove('hidden');
-        setupToast('Вставьте код ответа от собеседника');
-        return;
-      }
-      showConnBanner('Восстанавливаем соединение…');
-      connectFromSaved();
-    });
+    $('btn-reconnect').addEventListener('click', () => startReconnect());
 
     $('sheet-backdrop').addEventListener('click', closeSheets);
     document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeSheets));
@@ -1585,7 +1559,7 @@ window.DvoeLink = class DvoeLink {
         pass: $('set-turn-pass').value.trim()
       };
       persist(); closeSheets();
-      if (state.secret && state.role) { showConnBanner('Переподключаем с новым TURN…'); connectFromSaved(); }
+      if (state.secret && state.role) { showConnBanner('TURN сохранён. Нажмите «Повторить», чтобы обменяться новыми кодами — история сохранится.'); }
       else toast('Настройки сохранены');
     });
     $('btn-clear-history').addEventListener('click', () => {
@@ -1617,7 +1591,8 @@ window.DvoeLink = class DvoeLink {
         await decryptAll();
         renderHeader();
         showScreen('chat');
-        await connectFromSaved();
+        updateStatus('disconnected');
+        showConnBanner('После перезагрузки связь нужно обновить: нажмите «Повторить» и обменяйтесь кодами — история сохранится.');
       } catch (e) {
         toast('Ошибка загрузки ключа: ' + e.message, true);
         showScreen('setup'); showIntro(false);
